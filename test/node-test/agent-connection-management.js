@@ -4,6 +4,7 @@ const { EventEmitter } = require('node:events')
 const { describe, test } = require('node:test')
 const assert = require('node:assert/strict')
 const { Agent, Pool, request } = require('../..')
+const { kClients } = require('../../lib/dispatcher/pool-base')
 const net = require('node:net')
 const { once } = require('node:events')
 const {
@@ -47,6 +48,51 @@ const handler = {
 }
 
 describe('Agent dispatcher lifecycle', () => {
+  test('stops checking pool clients after finding a connected client', async t => {
+    const opts = { origin: 'http://example.test', path: '/', method: 'GET' }
+    const pool = new Pool(opts.origin, { factory: origin => new FakeDispatcher(origin) })
+    const agent = new Agent({ factory: () => pool })
+    t.after(() => agent.destroy())
+
+    assert.equal(agent.dispatch(opts, handler), true)
+    pool[kClients][0][kConnected] = 1
+    const trailing = new FakeDispatcher(opts.origin)
+    let inspected = 0
+    Object.defineProperty(trailing, kConnected, {
+      get () {
+        inspected++
+        return 1
+      }
+    })
+    pool[kClients].push(trailing)
+
+    pool.emit('disconnect', new URL(opts.origin), [pool])
+    assert.equal(pool.closed, false)
+    assert.equal(inspected, 0)
+    assert.equal(pool.stats.connected, 2)
+  })
+
+  test('keeps a pool while a retiring client is still connected', async t => {
+    const opts = { origin: 'http://example.test', path: '/', method: 'GET' }
+    const retiring = new FakeDispatcher(opts.origin)
+    let finishClosing
+    retiring.close = (callback) => { finishClosing = callback }
+    const pool = new Pool(opts.origin, { factory: () => retiring })
+    const agent = new Agent({ factory: () => pool })
+    t.after(() => agent.destroy())
+
+    assert.equal(agent.dispatch(opts, handler), true)
+    retiring[kConnected] = 1
+    try {
+      retiring.emit('connectionError', new URL(opts.origin), [retiring], new Error('connection error'))
+      assert.equal(pool[kClients].length, 0)
+      assert.equal(pool.stats.connected, 1)
+      assert.equal(pool.closed, false)
+    } finally {
+      finishClosing?.()
+    }
+  })
+
   for (const eventName of ['disconnect', 'connectionError']) {
     test(`removes an inactive dispatcher after ${eventName}`, async t => {
       const dispatchers = []
