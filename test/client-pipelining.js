@@ -180,17 +180,24 @@ test('pipeline 1 is 1 active request', async (t) => {
 })
 
 test('pipelined chunked POST stream', async (t) => {
-  t = tspl(t, { plan: 4 + 8 + 8 })
+  t = tspl(t, { plan: 4 + 2 + 2 })
 
   let a = 0
   let b = 0
+  let posts = 0
 
   const server = createServer((req, res) => {
+    let body = ''
+    let interleaved = false
     req.on('data', chunk => {
-      // Make sure a and b don't interleave.
-      t.ok(a === 9 || b === 0)
+      interleaved ||= a !== 9 && b !== 0
+      body += chunk
       res.write(chunk)
     }).on('end', () => {
+      if (req.method === 'POST') {
+        t.strictEqual(body, posts++ === 0 ? 'aaaaaaaa' : 'bbbbbbbb')
+        t.strictEqual(interleaved, false)
+      }
       res.end()
     })
   })
@@ -249,17 +256,24 @@ test('pipelined chunked POST stream', async (t) => {
 })
 
 test('pipelined chunked POST iterator', async (t) => {
-  t = tspl(t, { plan: 4 + 8 + 8 })
+  t = tspl(t, { plan: 4 + 2 + 2 })
 
   let a = 0
   let b = 0
+  let posts = 0
 
   const server = createServer((req, res) => {
+    let body = ''
+    let interleaved = false
     req.on('data', chunk => {
-      // Make sure a and b don't interleave.
-      t.ok(a === 9 || b === 0)
+      interleaved ||= a !== 9 && b !== 0
+      body += chunk
       res.write(chunk)
     }).on('end', () => {
+      if (req.method === 'POST') {
+        t.strictEqual(body, posts++ === 0 ? 'aaaaaaaa' : 'bbbbbbbb')
+        t.strictEqual(interleaved, false)
+      }
       res.end()
     })
   })
