@@ -7,6 +7,7 @@ const { Client, errors } = require('..')
 const { createServer } = require('node:http')
 const net = require('node:net')
 const { once } = require('node:events')
+const timers = require('../lib/util/timers')
 
 test('ignore informational response', async (t) => {
   t = tspl(t, { plan: 2 })
@@ -38,6 +39,41 @@ test('ignore informational response', async (t) => {
   })
 
   await t.completed
+})
+
+test('an informational response keeps the original headers timeout', { timeout: 5000 }, async (t) => {
+  timers.reset()
+  t.after(() => timers.reset())
+  let sendFinal
+  const server = createServer((req, res) => {
+    sendFinal = () => res.end('late')
+    timers.tick(800)
+    res.writeProcessing()
+  })
+  server.listen(0)
+  await once(server, 'listening')
+  t.after(() => server.close())
+  const client = new Client(`http://localhost:${server.address().port}`, { headersTimeout: 1000 })
+  t.after(() => client.destroy())
+
+  const interim = Promise.withResolvers()
+  const response = Promise.withResolvers()
+  client.dispatch({ path: '/', method: 'GET' }, {
+    onConnect () {},
+    onHeaders (statusCode) {
+      if (statusCode === 102) interim.resolve()
+      return true
+    },
+    onData () { return true },
+    onComplete () { response.resolve() },
+    onError (err) {
+      response.reject(err)
+    }
+  })
+  await Promise.race([interim.promise, response.promise])
+  timers.tick(300)
+  sendFinal()
+  await assert.rejects(response.promise, { code: 'UND_ERR_HEADERS_TIMEOUT' })
 })
 
 test('error 103 body', async (t) => {
