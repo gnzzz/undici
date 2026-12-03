@@ -72,6 +72,27 @@ describe('Agent dispatcher lifecycle', () => {
     assert.equal(pool.stats.connected, 2)
   })
 
+  test('keeps a pool while a retiring client is still connected', async t => {
+    const opts = { origin: 'http://example.test', path: '/', method: 'GET' }
+    const retiring = new FakeDispatcher(opts.origin)
+    let finishClosing
+    retiring.close = (callback) => { finishClosing = callback }
+    const pool = new Pool(opts.origin, { factory: () => retiring })
+    const agent = new Agent({ factory: () => pool })
+    t.after(() => agent.destroy())
+
+    assert.equal(agent.dispatch(opts, handler), true)
+    retiring[kConnected] = 1
+    try {
+      retiring.emit('connectionError', new URL(opts.origin), [retiring], new Error('connection error'))
+      assert.equal(pool[kClients].length, 0)
+      assert.equal(pool.stats.connected, 1)
+      assert.equal(pool.closed, false)
+    } finally {
+      finishClosing?.()
+    }
+  })
+
   for (const eventName of ['disconnect', 'connectionError']) {
     test(`removes an inactive dispatcher after ${eventName}`, async t => {
       const dispatchers = []
