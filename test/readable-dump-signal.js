@@ -2,7 +2,9 @@
 
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
+const { once } = require('node:events')
 const Readable = require('../lib/api/readable')
+const { kAbortBody } = require('../lib/core/symbols')
 const { AbortController } = globalThis
 
 function createBody () {
@@ -11,6 +13,33 @@ function createBody () {
     abort () {}
   })
 }
+
+test('destroying a response body passes its error to the abort callback', async () => {
+  const reason = new Error('test abort')
+  const args = []
+  const body = new Readable({
+    resume () {},
+    abort (err) { args.push(err) }
+  })
+  const errored = once(body, 'error')
+  body.destroy(reason)
+
+  assert.deepStrictEqual(await errored, [reason])
+  assert.deepStrictEqual(args, [reason])
+})
+
+test('the abort callback receives the original falsy response abort reason', async () => {
+  const args = []
+  const body = new Readable({
+    resume () {},
+    abort (err) { args.push(err) }
+  })
+  const consumed = assert.rejects(body.text(), (reason) => reason === false)
+  body[kAbortBody](false)
+
+  await consumed
+  assert.deepStrictEqual(args, [false])
+})
 
 test('dump supports native AbortSignals', async () => {
   const controller = new AbortController()
