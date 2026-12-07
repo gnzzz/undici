@@ -273,3 +273,36 @@ test('end retains the final status when the response body is aborted', async t =
   })))
   assert.deepEqual(hooks.attempts[0].results, [{ type: 'error', error: reason, aborted: true, statusCode: 206 }])
 })
+
+test('interceptors between prepare and dispatch see the captured context without a start hook', () => {
+  // A composed client prepares before its interceptors, and the transport calls back from the socket's context.
+  const { prepareTelemetry, dispatchTelemetry } = require('../lib/core/telemetry')
+  const storage = new AsyncLocalStorage()
+  const telemetry = {
+    capture () {
+      const parent = storage.getStore()
+      return { run: callback => storage.run(parent, callback) }
+    }
+  }
+  const transport = (_opts, handler) => storage.run('socket', () => {
+    handler.onConnect(() => {})
+    handler.onHeaders(200, [], () => {}, '')
+    handler.onComplete([])
+    return true
+  })
+
+  for (const parent of ['first', 'second']) {
+    const seen = []
+    const caller = { onConnect () {}, onHeaders () { return true }, onData () { return true }, onComplete () { seen.push(['caller', storage.getStore()]) }, onError () {} }
+    const prepared = storage.run(parent, () => prepareTelemetry({ origin: 'http://localhost', path: '/', method: 'GET', telemetry }, caller))
+    const interceptor = {
+      onConnect (abort) { prepared.handler.onConnect(abort) },
+      onHeaders (...args) { seen.push(['interceptor', storage.getStore()]); return prepared.handler.onHeaders(...args) },
+      onData (chunk) { return prepared.handler.onData(chunk) },
+      onComplete (trailers) { seen.push(['interceptor', storage.getStore()]); prepared.handler.onComplete(trailers) },
+      onError (error) { prepared.handler.onError(error) }
+    }
+    dispatchTelemetry(transport, prepared.opts, interceptor)
+    assert.deepEqual(seen, [['interceptor', parent], ['interceptor', parent], ['caller', parent]])
+  }
+})
